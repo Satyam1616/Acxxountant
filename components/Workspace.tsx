@@ -1115,7 +1115,8 @@ function AttentionItem({
   return (
     <div className="attention-item">
       <span className={`attention-icon ${tone}`}>
-        {icon === "users" ? <Icon name="users" size={15} /> : icon}
+        {/* Icon names render as icons; single characters such as "!" render as text. */}
+        {icon.length > 1 ? <Icon name={icon} size={15} /> : icon}
       </span>
       <div>
         <strong>{title}</strong>
