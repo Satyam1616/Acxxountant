@@ -1,0 +1,4 @@
+# Check out text files with LF on every OS. Prettier expects LF, and the migration
+# runner checksums each .sql file, so CRLF checkouts on Windows would fail both.
+* text=auto eol=lf
+*.sql text eol=lf
