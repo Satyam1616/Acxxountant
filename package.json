@@ -17,7 +17,8 @@
     "db:reset-demo-inr": "tsx scripts/backfill-relational.ts --reset-demo-inr",
     "ci": "npm run lint && npm run typecheck && npm test && npm run format:check && npm run build",
     "vercel:deploy": "vercel --prod",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "auth:hash-password": "tsx scripts/hash-password.ts"
   },
   "dependencies": {
     "@neondatabase/serverless": "1.2.0",
@@ -43,7 +44,7 @@
     "vitest": "3.2.4"
   },
   "engines": {
-    "node": "22.23.3"
+    "node": ">=22.12 <27"
   },
   "packageManager": "npm@10.9.9"
 }

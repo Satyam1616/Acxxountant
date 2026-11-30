@@ -455,7 +455,10 @@ describe("application workflow", () => {
     expect(transaction?.status).toBe("suggested");
     expect(original?.reversedBy).toBe(reversal?.id);
     expect(reversal && journalBalance(reversal).minor).toBe(0n);
-    expect(after.invoices.find((item) => item.id === "inv_1043")?.status).toBe("issued");
+    // Seed due dates are fixed, so the reopened invoice is "issued" or "overdue" depending on today.
+    expect(["issued", "overdue"]).toContain(
+      after.invoices.find((item) => item.id === "inv_1043")?.status,
+    );
   });
 
   it("keeps JSON money serializable after the workflow", async () => {

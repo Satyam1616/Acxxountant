@@ -70,3 +70,34 @@ describe("workspace authentication", () => {
     clearRateLimits();
   });
 });
+
+describe("hashed passwords and CSRF", () => {
+  it("authenticates against a scrypt hash and rejects wrong passwords", async () => {
+    const { hashPassword } = await import("@/lib/auth");
+    const previous = process.env.APP_AUTH_USERS;
+    process.env.APP_AUTH_USERS = JSON.stringify([
+      {
+        email: "hash@example.com",
+        password: hashPassword("correct horse battery"),
+        role: "viewer",
+      },
+    ]);
+    try {
+      expect(authenticate("Hash@Example.com", "correct horse battery").role).toBe("viewer");
+      expect(() => authenticate("hash@example.com", "wrong password!!")).toThrow();
+      expect(() => authenticate("nobody@example.com", "correct horse battery")).toThrow();
+    } finally {
+      if (previous === undefined) delete process.env.APP_AUTH_USERS;
+      else process.env.APP_AUTH_USERS = previous;
+    }
+  });
+
+  it("rejects cross-site mutations flagged by Sec-Fetch-Site", () => {
+    const cookie = sessionCookie(authenticate("admin@ledgerflow.local", "demo"));
+    const request = new Request("http://localhost/api/invoices", {
+      method: "POST",
+      headers: { cookie: `${cookie.name}=${cookie.value}`, "sec-fetch-site": "cross-site" },
+    });
+    expect(() => requireSession(request)).toThrow(/Cross-origin/);
+  });
+});

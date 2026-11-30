@@ -14,7 +14,7 @@ LedgerFlow is a full-stack, local-first accounts-receivable workspace. It import
 - **Audit events** for every financial mutation.
 - **Public landing screen** with a secure sign-in entry point and a compact first-login workspace guide.
 - **Deterministic domain engine** using `bigint` minor-unit money, exact matching, categorization rules, journal validation, and reversal entries.
-- **Offline development storage** through an atomic JSON adapter in `data/ledgerflow.json`. The application boundary is ready for a PostgreSQL adapter when deployment needs multi-instance persistence.
+- **Storage**: an atomic JSON adapter (`data/ledgerflow.json`) for offline development, and a PostgreSQL adapter (`STORAGE_ADAPTER=postgres` + `DATABASE_URL`) for production.
 
 ## Requirements
 
@@ -185,3 +185,13 @@ Health probes are separated into `/api/health/live` and `/api/health/ready`. The
 ## License
 
 Private product workspace. Add the license appropriate for your organization before distribution.
+
+## Production checklist
+
+1. `STORAGE_ADAPTER=postgres`, `DATABASE_URL` set, then `npm run db:migrate`.
+2. `AUTH_SECRET` of at least 32 random characters (`openssl rand -base64 48`).
+3. Store passwords as scrypt hashes, not plaintext:
+   `npm run auth:hash-password -- "<password>"` and put the output in `APP_AUTH_PASSWORD` or the `password` field of `APP_AUTH_USERS`.
+4. `APP_URL` set to the public origin (used for the cross-origin mutation check).
+5. Run behind HTTPS. `GET /api/health/ready` must return `200` before routing traffic; the Docker image includes a liveness `HEALTHCHECK`.
+6. The login/access-request rate limiter is in-memory per instance and trusts `X-Forwarded-For`. Deploy behind a proxy that overwrites that header, and add an edge/WAF rate limit if you run multiple instances.

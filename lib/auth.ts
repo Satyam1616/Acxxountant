@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 
 export type Role = "admin" | "accountant" | "viewer";
@@ -46,6 +46,35 @@ type ConfiguredUser = { email: string; password: string; role: Role };
 
 const roleSchema = z.enum(["admin", "accountant", "viewer"]);
 
+const hashPrefix = "scrypt$";
+const scryptCost = 16384;
+
+/** Hash a password for APP_AUTH_PASSWORD / APP_AUTH_USERS: `scrypt$<N>$<salt>$<hash>`. */
+export function hashPassword(password: string): string {
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, 32, { N: scryptCost });
+  return `${hashPrefix}${scryptCost}$${salt.toString("base64url")}$${hash.toString("base64url")}`;
+}
+
+function isHashed(stored: string): boolean {
+  return stored.startsWith(hashPrefix);
+}
+
+function verifyPassword(password: string, stored: string): boolean {
+  if (!isHashed(stored)) return safeEqual(password, stored);
+  const [, cost, salt, hash] = stored.split("$");
+  const n = Number(cost);
+  if (!salt || !hash || !Number.isInteger(n) || n < 1024 || n > 1 << 20) return false;
+  const expected = Buffer.from(hash, "base64url");
+  const actual = scryptSync(password, Buffer.from(salt, "base64url"), expected.length, {
+    N: n,
+    maxmem: 256 * n * 8,
+  });
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+let warnedPlaintext = false;
+
 function validateConfiguredUsers(users: ConfiguredUser[]): ConfiguredUser[] {
   if (!users.length)
     throw new AuthError("auth_not_configured", "At least one application user is required", 503);
@@ -53,13 +82,25 @@ function validateConfiguredUsers(users: ConfiguredUser[]): ConfiguredUser[] {
     if (
       !user.email ||
       !user.password ||
-      (process.env.NODE_ENV === "production" && user.password.length < 12)
+      (process.env.NODE_ENV === "production" &&
+        !isHashed(user.password) &&
+        user.password.length < 12)
     )
       throw new AuthError(
         "auth_not_configured",
         "Every production user needs an email and a password of at least 12 characters",
         503,
       );
+  }
+  if (
+    process.env.NODE_ENV === "production" &&
+    !warnedPlaintext &&
+    users.some((user) => !isHashed(user.password))
+  ) {
+    warnedPlaintext = true;
+    console.warn(
+      "[auth] Plaintext passwords are configured. Run `npm run auth:hash-password` and store the scrypt hash instead.",
+    );
   }
   return users;
 }
@@ -157,12 +198,19 @@ function cookieValue(request: Request): string | undefined {
   return cookie?.slice(cookieName.length + 1);
 }
 
+let cachedDummyHash: string | undefined;
+function dummyHash(): string {
+  cachedDummyHash ??= hashPassword(randomBytes(16).toString("hex"));
+  return cachedDummyHash;
+}
+
 export function authenticate(email: string, password: string): Session {
   const credentials = configuredUsers();
   const normalizedEmail = email.trim().toLowerCase();
-  const user = credentials.find(
-    (candidate) => candidate.email === normalizedEmail && safeEqual(password, candidate.password),
-  );
+  const candidate = credentials.find((item) => item.email === normalizedEmail);
+  // Always verify something so unknown emails take comparable time to wrong passwords.
+  const valid = verifyPassword(password, candidate?.password ?? dummyHash());
+  const user = candidate && valid ? candidate : undefined;
   if (!user) {
     throw new AuthError("invalid_credentials", "Email or password is incorrect");
   }
@@ -217,6 +265,8 @@ export function requireSession(
 ): Session {
   configuredUsers();
   if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+    if (request.headers.get("sec-fetch-site") === "cross-site")
+      throw new AuthError("origin_mismatch", "Cross-origin mutations are not allowed", 403);
     const origin = request.headers.get("origin");
     if (origin && origin !== new URL(request.url).origin && origin !== process.env.APP_URL)
       throw new AuthError("origin_mismatch", "Cross-origin mutations are not allowed", 403);
