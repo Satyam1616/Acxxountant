@@ -669,6 +669,17 @@ export async function getLedger() {
   );
 }
 
+/** Records a non-financial event (for example, team changes) in the workspace audit trail. */
+export async function recordAuditEvent(
+  action: string,
+  objectType: string,
+  objectId: string,
+  detail: string,
+  actorName: string,
+): Promise<void> {
+  await updateState((state) => addAudit(state, action, objectType, objectId, detail, actorName));
+}
+
 export async function getAuditEvents() {
   return (await getState()).auditEvents;
 }

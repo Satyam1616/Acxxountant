@@ -4,7 +4,7 @@ import { errorResponse, jsonSafe } from "@/lib/http";
 
 export async function POST(request: Request) {
   try {
-    const session = requireSession(request, ["admin"]);
+    const session = await requireSession(request, ["admin"]);
     return jsonSafe(
       await plaidProvider().createLinkToken({
         userId: session.email,

@@ -4,7 +4,7 @@ import { errorResponse, jsonSafe } from "@/lib/http";
 
 export async function GET(request: Request) {
   try {
-    requireSession(request);
+    await requireSession(request);
     return jsonSafe((await getDashboard()).customers);
   } catch (error) {
     return errorResponse(error);
@@ -12,7 +12,7 @@ export async function GET(request: Request) {
 }
 export async function POST(request: Request) {
   try {
-    const session = requireSession(request, ["admin", "accountant"]);
+    const session = await requireSession(request, ["admin", "accountant"]);
     return jsonSafe(
       await createCustomer(customerSchema.parse(await request.json()), session.email),
     );

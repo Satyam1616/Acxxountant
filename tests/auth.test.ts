@@ -3,8 +3,8 @@ import { authenticate, getSession, requireSession, sessionCookie } from "@/lib/a
 import { clearRateLimits, enforceRateLimit } from "@/lib/rate-limit";
 
 describe("workspace authentication", () => {
-  it("signs and verifies an http-only session cookie", () => {
-    const session = authenticate("admin@ledgerflow.local", "demo");
+  it("signs and verifies an http-only session cookie", async () => {
+    const session = await authenticate("admin@ledgerflow.local", "demo");
     const cookie = sessionCookie(session);
     const request = new Request("http://localhost", {
       headers: { cookie: `${cookie.name}=${cookie.value}` },
@@ -17,13 +17,13 @@ describe("workspace authentication", () => {
     ).toBeNull();
   });
 
-  it("rejects invalid credentials", () => {
-    expect(() => authenticate("admin@ledgerflow.local", "wrong-password")).toThrow(
+  it("rejects invalid credentials", async () => {
+    await expect(authenticate("admin@ledgerflow.local", "wrong-password")).rejects.toThrow(
       "Email or password",
     );
   });
 
-  it("supports multiple configured users with independent roles", () => {
+  it("supports multiple configured users with independent roles", async () => {
     const previous = process.env.APP_AUTH_USERS;
     process.env.APP_AUTH_USERS = JSON.stringify([
       { email: "owner@example.com", password: "owner-password", role: "admin" },
@@ -31,9 +31,9 @@ describe("workspace authentication", () => {
       { email: "review@example.com", password: "review-password", role: "viewer" },
     ]);
     try {
-      expect(authenticate("books@example.com", "books-password").role).toBe("accountant");
-      expect(authenticate("review@example.com", "review-password").role).toBe("viewer");
-      expect(() => authenticate("review@example.com", "books-password")).toThrow(
+      expect((await authenticate("books@example.com", "books-password")).role).toBe("accountant");
+      expect((await authenticate("review@example.com", "review-password")).role).toBe("viewer");
+      await expect(authenticate("review@example.com", "books-password")).rejects.toThrow(
         "Email or password",
       );
     } finally {
@@ -42,28 +42,28 @@ describe("workspace authentication", () => {
     }
   });
 
-  it("enforces role boundaries before a route performs its action", () => {
+  it("enforces role boundaries before a route performs its action", async () => {
     const previous = process.env.APP_AUTH_USERS;
     process.env.APP_AUTH_USERS = JSON.stringify([
       { email: "review@example.com", password: "review-password", role: "viewer" },
     ]);
     try {
-      const cookie = sessionCookie(authenticate("review@example.com", "review-password"));
+      const cookie = sessionCookie(await authenticate("review@example.com", "review-password"));
       const request = new Request("http://localhost/api/settings", {
         method: "PUT",
         headers: { cookie: `${cookie.name}=${cookie.value}` },
       });
-      expect(() => requireSession(request, ["admin"])).toThrow(
+      await expect(requireSession(request, ["admin"])).rejects.toThrow(
         "Your role cannot perform this action",
       );
-      expect(requireSession(request).role).toBe("viewer");
+      expect((await requireSession(request)).role).toBe("viewer");
     } finally {
       if (previous === undefined) delete process.env.APP_AUTH_USERS;
       else process.env.APP_AUTH_USERS = previous;
     }
   });
 
-  it("limits repeated mutation attempts", () => {
+  it("limits repeated mutation attempts", async () => {
     clearRateLimits();
     for (let attempt = 0; attempt < 2; attempt += 1) enforceRateLimit("test", 2, 60_000);
     expect(() => enforceRateLimit("test", 2, 60_000)).toThrow("Too many requests");
@@ -83,21 +83,21 @@ describe("hashed passwords and CSRF", () => {
       },
     ]);
     try {
-      expect(authenticate("Hash@Example.com", "correct horse battery").role).toBe("viewer");
-      expect(() => authenticate("hash@example.com", "wrong password!!")).toThrow();
-      expect(() => authenticate("nobody@example.com", "correct horse battery")).toThrow();
+      expect((await authenticate("Hash@Example.com", "correct horse battery")).role).toBe("viewer");
+      await expect(authenticate("hash@example.com", "wrong password!!")).rejects.toThrow();
+      await expect(authenticate("nobody@example.com", "correct horse battery")).rejects.toThrow();
     } finally {
       if (previous === undefined) delete process.env.APP_AUTH_USERS;
       else process.env.APP_AUTH_USERS = previous;
     }
   });
 
-  it("rejects cross-site mutations flagged by Sec-Fetch-Site", () => {
-    const cookie = sessionCookie(authenticate("admin@ledgerflow.local", "demo"));
+  it("rejects cross-site mutations flagged by Sec-Fetch-Site", async () => {
+    const cookie = sessionCookie(await authenticate("admin@ledgerflow.local", "demo"));
     const request = new Request("http://localhost/api/invoices", {
       method: "POST",
       headers: { cookie: `${cookie.name}=${cookie.value}`, "sec-fetch-site": "cross-site" },
     });
-    expect(() => requireSession(request)).toThrow(/Cross-origin/);
+    await expect(requireSession(request)).rejects.toThrow(/Cross-origin/);
   });
 });
