@@ -47,7 +47,10 @@ export type StoredMatch = Omit<import("@/lib/domain/types").PaymentMatch, "alloc
   allocations: Array<{ invoiceId: string; amount: StoredMoney }>;
 };
 
-const currencySchema = z.string().refine(isSupportedCurrency, "Unsupported currency");
+// Explicit boolean return: Zod 4.6+ narrows on type guards, but stored money keeps `string`.
+const currencySchema = z
+  .string()
+  .refine((value): boolean => isSupportedCurrency(value), "Unsupported currency");
 
 const moneySchema = z.object({
   currency: currencySchema,
