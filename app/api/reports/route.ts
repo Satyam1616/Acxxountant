@@ -4,7 +4,7 @@ import { errorResponse, jsonSafe } from "@/lib/http";
 
 export async function GET(request: Request) {
   try {
-    requireSession(request);
+    await requireSession(request);
     const url = new URL(request.url);
     return jsonSafe(
       await getReports(

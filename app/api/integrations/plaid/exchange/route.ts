@@ -8,7 +8,7 @@ import { errorResponse, jsonSafe } from "@/lib/http";
 const schema = z.object({ publicToken: z.string().min(1).max(1000) }).strict();
 export async function POST(request: Request) {
   try {
-    requireSession(request, ["admin"]);
+    await requireSession(request, ["admin"]);
     const input = schema.parse(await request.json());
     const workspace = await getState();
     const result = await plaidProvider().exchangePublicToken({

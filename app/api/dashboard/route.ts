@@ -4,7 +4,7 @@ import { errorResponse, jsonSafe } from "@/lib/http";
 
 export async function GET(request: Request) {
   try {
-    requireSession(request);
+    await requireSession(request);
     return jsonSafe(await getDashboard());
   } catch (error) {
     return errorResponse(error);

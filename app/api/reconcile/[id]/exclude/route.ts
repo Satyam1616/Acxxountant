@@ -7,7 +7,7 @@ const excludeSchema = z.object({ reason: z.string().trim().max(500).optional() }
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
-    const session = requireSession(request, ["admin", "accountant"]);
+    const session = await requireSession(request, ["admin", "accountant"]);
     const body = excludeSchema.parse(await request.json().catch(() => ({})));
     const { id } = await context.params;
     return jsonSafe(await excludeTransaction(id, body.reason ?? "Excluded by user", session.email));

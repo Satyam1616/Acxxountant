@@ -13,7 +13,7 @@ const schema = z
 
 export async function POST(request: Request, context: { params: Promise<{ provider: string }> }) {
   try {
-    requireSession(request, ["admin"]);
+    await requireSession(request, ["admin"]);
     const { provider } = await context.params;
     if (provider !== "quickbooks" && provider !== "xero")
       return Response.json({ error: "Unsupported integration provider" }, { status: 400 });

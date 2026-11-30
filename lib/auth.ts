@@ -1,5 +1,9 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { z } from "zod";
+import { dummyHash, hashPassword, isHashed, safeEqual, verifyPassword } from "@/lib/auth/passwords";
+import { userRepository } from "@/lib/auth/store";
+
+export { hashPassword };
 
 export type Role = "admin" | "accountant" | "viewer";
 export type Session = {
@@ -7,6 +11,11 @@ export type Session = {
   role: Role;
   issuedAt: number;
   expiresAt: number;
+  /** Present for in-app accounts; absent for bootstrap accounts from the environment. */
+  uid?: string;
+  /** Session version; bumping it on the stored user signs out every existing session. */
+  sv?: number;
+  name?: string;
 };
 
 export class AuthError extends Error {
@@ -44,7 +53,9 @@ function configuredSecret(): string {
 
 type ConfiguredUser = { email: string; password: string; role: Role };
 
-const roleSchema = z.enum(["admin", "accountant", "viewer"]);
+export const roleSchema = z.enum(["admin", "accountant", "viewer"]);
+
+let warnedPlaintext = false;
 
 function validateConfiguredUsers(users: ConfiguredUser[]): ConfiguredUser[] {
   if (!users.length)
@@ -53,13 +64,25 @@ function validateConfiguredUsers(users: ConfiguredUser[]): ConfiguredUser[] {
     if (
       !user.email ||
       !user.password ||
-      (process.env.NODE_ENV === "production" && user.password.length < 12)
+      (process.env.NODE_ENV === "production" &&
+        !isHashed(user.password) &&
+        user.password.length < 12)
     )
       throw new AuthError(
         "auth_not_configured",
         "Every production user needs an email and a password of at least 12 characters",
         503,
       );
+  }
+  if (
+    process.env.NODE_ENV === "production" &&
+    !warnedPlaintext &&
+    users.some((user) => !isHashed(user.password))
+  ) {
+    warnedPlaintext = true;
+    console.warn(
+      "[auth] Plaintext passwords are configured. Run `npm run auth:hash-password` and store the scrypt hash instead.",
+    );
   }
   return users;
 }
@@ -110,6 +133,11 @@ function configuredUsers(): ConfiguredUser[] {
   return validateConfiguredUsers([{ email, password, role: role.data }]);
 }
 
+/** Bootstrap accounts from the environment, without their passwords. */
+export function bootstrapAccounts(): Array<{ email: string; role: Role }> {
+  return configuredUsers().map(({ email, role }) => ({ email, role }));
+}
+
 function encode(value: string): string {
   return Buffer.from(value, "utf8").toString("base64url");
 }
@@ -120,12 +148,6 @@ function decode(value: string): string {
 
 function signature(value: string): string {
   return createHmac("sha256", configuredSecret()).update(value).digest("base64url");
-}
-
-function safeEqual(left: string, right: string): boolean {
-  const a = Buffer.from(left);
-  const b = Buffer.from(right);
-  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 function tokenFor(session: Session): string {
@@ -157,22 +179,40 @@ function cookieValue(request: Request): string | undefined {
   return cookie?.slice(cookieName.length + 1);
 }
 
-export function authenticate(email: string, password: string): Session {
+export function newSession(
+  identity: Pick<Session, "email" | "role" | "uid" | "sv" | "name">,
+): Session {
+  const issuedAt = Date.now();
+  return { ...identity, issuedAt, expiresAt: issuedAt + sessionLifetimeMs };
+}
+
+const invalidCredentials = () =>
+  new AuthError("invalid_credentials", "Email or password is incorrect");
+
+export async function authenticate(email: string, password: string): Promise<Session> {
   const credentials = configuredUsers();
   const normalizedEmail = email.trim().toLowerCase();
-  const user = credentials.find(
-    (candidate) => candidate.email === normalizedEmail && safeEqual(password, candidate.password),
+  const bootstrap = credentials.find((item) => item.email === normalizedEmail);
+  const stored = bootstrap ? undefined : await userRepository().byEmail(normalizedEmail);
+  // Always verify something so unknown emails take comparable time to wrong passwords.
+  const valid = verifyPassword(
+    password,
+    bootstrap?.password ?? stored?.passwordHash ?? dummyHash(),
   );
-  if (!user) {
-    throw new AuthError("invalid_credentials", "Email or password is incorrect");
-  }
-  const issuedAt = Date.now();
-  return {
-    email: user.email,
-    role: user.role,
-    issuedAt,
-    expiresAt: issuedAt + sessionLifetimeMs,
-  };
+  if (!valid) throw invalidCredentials();
+  if (bootstrap) return newSession({ email: bootstrap.email, role: bootstrap.role });
+  if (!stored || !stored.passwordHash) throw invalidCredentials();
+  if (stored.status === "disabled")
+    throw new AuthError("account_disabled", "This account has been disabled", 403);
+  if (stored.status !== "active") throw invalidCredentials();
+  await userRepository().recordLogin(stored.id, new Date().toISOString());
+  return newSession({
+    email: stored.email,
+    role: stored.role,
+    uid: stored.id,
+    sv: stored.sessionVersion,
+    name: stored.name,
+  });
 }
 
 export function sessionCookie(session: Session): {
@@ -207,22 +247,40 @@ export function clearSessionCookie() {
   };
 }
 
+/** Verifies the cookie signature and expiry only. Use resolveSession for authorization. */
 export function getSession(request: Request): Session | null {
   return sessionFromToken(cookieValue(request));
 }
 
-export function requireSession(
+/**
+ * Verifies the cookie and, for in-app accounts, that the account is still active and the
+ * session has not been revoked. The returned role is the account's current role.
+ */
+export async function resolveSession(request: Request): Promise<Session | null> {
+  const session = getSession(request);
+  if (!session?.uid) return session;
+  const user = await userRepository().byId(session.uid);
+  if (!user || user.status !== "active" || user.sessionVersion !== session.sv) return null;
+  return { ...session, email: user.email, role: user.role, name: user.name };
+}
+
+export async function requireSession(
   request: Request,
   allowedRoles: Role[] = ["admin", "accountant", "viewer"],
-): Session {
+): Promise<Session> {
   configuredUsers();
   if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+    if (request.headers.get("sec-fetch-site") === "cross-site")
+      throw new AuthError("origin_mismatch", "Cross-origin mutations are not allowed", 403);
     const origin = request.headers.get("origin");
     if (origin && origin !== new URL(request.url).origin && origin !== process.env.APP_URL)
       throw new AuthError("origin_mismatch", "Cross-origin mutations are not allowed", 403);
   }
-  const session = getSession(request);
-  if (!session) throw new AuthError("authentication_required", "Sign in to continue");
+  const signed = getSession(request);
+  if (!signed) throw new AuthError("authentication_required", "Sign in to continue");
+  const session = await resolveSession(request);
+  if (!session)
+    throw new AuthError("session_revoked", "Your session has ended. Please sign in again.");
   if (!allowedRoles.includes(session.role))
     throw new AuthError("forbidden", "Your role cannot perform this action", 403);
   return session;

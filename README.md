@@ -14,7 +14,7 @@ LedgerFlow is a full-stack, local-first accounts-receivable workspace. It import
 - **Audit events** for every financial mutation.
 - **Public landing screen** with a secure sign-in entry point and a compact first-login workspace guide.
 - **Deterministic domain engine** using `bigint` minor-unit money, exact matching, categorization rules, journal validation, and reversal entries.
-- **Offline development storage** through an atomic JSON adapter in `data/ledgerflow.json`. The application boundary is ready for a PostgreSQL adapter when deployment needs multi-instance persistence.
+- **Storage**: an atomic JSON adapter (`data/ledgerflow.json`) for offline development, and a PostgreSQL adapter (`STORAGE_ADAPTER=postgres` + `DATABASE_URL`) for production.
 
 ## Requirements
 
@@ -147,11 +147,23 @@ After the migrations succeed, run `npm run db:backfill` once to copy the legacy 
 
 Generate a strong application secret with `openssl rand -base64 32`, set it as `AUTH_SECRET`, and configure `APP_AUTH_PASSWORD` with at least 12 characters. In Vercel, add these values under **Project Settings → Environment Variables** for Production and redeploy. Do not commit `.env.local` or provider tokens.
 
-### Roles, login, and access requests
+### Roles, team members, and access requests
 
-The API enforces three roles: `admin`, `accountant`, and `viewer`. Admins can change workspace settings and manage integrations; accountants can import, reconcile, issue invoices, and manage customers; viewers have read-only access. For a single-user deployment, set `APP_AUTH_EMAIL`, `APP_AUTH_PASSWORD`, and `APP_AUTH_ROLE`. For multiple deployment users, set `APP_AUTH_USERS` to a JSON array of `{ "email", "password", "role" }` objects; it takes precedence over the single-user variables. Passwords must be at least 12 characters in production. The UI hides controls that the current role cannot use, while the API remains the final authorization boundary. Logout clears the application and pending OAuth cookies.
+The API enforces three roles: `admin`, `accountant`, and `viewer`. Admins can manage the team, workspace settings and integrations; accountants can import, reconcile, issue invoices, and manage customers; viewers have read-only access. The UI hides controls the current role cannot use, while the API remains the final authorization boundary.
 
-The public home screen and sign-in screen both include **Sign up / request access**. This is intentionally an invite request—not automatic account creation—because credentials remain environment-backed. Requests store only a name, email, optional message, and a pending accountant role in the durable `access_requests` table (or a local ignored JSON file during development), are rate-limited, de-duplicated by pending email, and never accept or store a password. An administrator reviews the request and provisions the user through `APP_AUTH_USERS` or the single-user environment variables before sharing credentials. Migration `007_access_requests.sql` must be applied before production access requests are enabled.
+**Owner (bootstrap) accounts** come from the environment: `APP_AUTH_EMAIL` / `APP_AUTH_PASSWORD` / `APP_AUTH_ROLE`, or `APP_AUTH_USERS` as a JSON array of `{ "email", "password", "role" }`. At least one is required, so an admin can never be locked out. Store their passwords as scrypt hashes (`npm run auth:hash-password`).
+
+**Team members** are managed in the app on the **Team** page (admins only):
+
+- **Invite** someone by name, email and role. LedgerFlow creates a one-time link (`/set-password#token=…`) that the admin shares privately; the person opens it, chooses a password (12+ characters), and is signed in. Invite links expire after 3 days, reset links after 24 hours, and creating a new link cancels the previous one. The token sits in the URL fragment, so it never reaches server or proxy logs, and only its SHA-256 digest is stored.
+- **Change roles** at any time; the change applies to sessions that are already signed in.
+- **Disable** someone to sign them out everywhere immediately and block sign-in; re-enable to restore access.
+- **Reset link** for someone who forgot their password. Members can also change their own password from the key icon in the sidebar, which signs out their other sessions.
+- Admins can't change their own role or disable themselves, and the last active admin can't be removed when no owner account is an admin.
+
+**Sign up / request access** on the public pages creates a pending request (name, email, optional message, never a password). Requests are rate-limited and de-duplicated by email. They appear at the top of the Team page, where an admin approves them with a role (which creates an invite link) or declines them. Every team change is recorded in the audit trail.
+
+Accounts are stored in PostgreSQL (`app_users`, `app_user_tokens`) when `DATABASE_URL` is set, otherwise in the ignored `data/users.json`. Migration `008_app_users.sql` must be applied before production use; `/api/health/ready` reports it as pending until then. Emails are not sent automatically yet, so admins share links themselves.
 
 ### Integrations
 
@@ -185,3 +197,13 @@ Health probes are separated into `/api/health/live` and `/api/health/ready`. The
 ## License
 
 Private product workspace. Add the license appropriate for your organization before distribution.
+
+## Production checklist
+
+1. `STORAGE_ADAPTER=postgres`, `DATABASE_URL` set, then `npm run db:migrate`.
+2. `AUTH_SECRET` of at least 32 random characters (`openssl rand -base64 48`).
+3. Store owner-account passwords as scrypt hashes, not plaintext (team members set their own on the Team page invite flow):
+   `npm run auth:hash-password -- "<password>"` and put the output in `APP_AUTH_PASSWORD` or the `password` field of `APP_AUTH_USERS`.
+4. `APP_URL` set to the public origin (used for the cross-origin mutation check).
+5. Run behind HTTPS. `GET /api/health/ready` must return `200` before routing traffic; the Docker image includes a liveness `HEALTHCHECK`.
+6. The login/access-request rate limiter is in-memory per instance and trusts `X-Forwarded-For`. Deploy behind a proxy that overwrites that header, and add an edge/WAF rate limit if you run multiple instances.

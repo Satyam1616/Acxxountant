@@ -6,7 +6,7 @@ import { clientAddress, enforceRateLimit } from "@/lib/rate-limit";
 export async function POST(request: Request) {
   try {
     enforceRateLimit(`import:${clientAddress(request)}`, 20, 60_000);
-    const session = requireSession(request, ["admin", "accountant"]);
+    const session = await requireSession(request, ["admin", "accountant"]);
     const contentLength = Number(request.headers.get("content-length") ?? 0);
     if (contentLength > 2_500_000)
       return Response.json({ error: "CSV import is limited to 2 MB" }, { status: 413 });
