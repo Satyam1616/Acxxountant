@@ -1,4 +1,4 @@
-# LedgerFlow
+# CashMatch
 
 LedgerFlow is a full-stack, local-first accounts-receivable workspace. It imports bank activity, proposes invoice matches with a deterministic rules engine, lets a finance user approve or reject the suggestion, and posts balanced double-entry journal entries. The application is intentionally designed so that an AI provider can suggest decisions without ever writing accounting lines.
 
